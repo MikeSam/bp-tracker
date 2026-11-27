@@ -74,6 +74,7 @@ struct ContentView: View {
         // is unreadable while the phone is locked (e.g. launched in the background by a reminder) and a failed query stays failed.
         .task(id: scenePhase == .active) {
             guard scenePhase == .active else { return }
+            await Reminders.resumeIfMuteEnded()
             #if DEBUG
             if let arg = UserDefaults.standard.string(forKey: "demo") { return await demo(arg) }
             #endif

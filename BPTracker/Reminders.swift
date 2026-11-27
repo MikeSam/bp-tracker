@@ -5,10 +5,16 @@ import UserNotifications
 enum Reminders {
     // ponytail: Sat/Sun weekend hardcoded; use Calendar.isDateInWeekend if Fri/Sat locales matter
     private static let weekendDays: Set<Int> = [1, 7]
+    /// Start of the day reminders resume on, as timeIntervalSinceReferenceDate; 0 = not muted.
+    private static let muteKey = "muteUntil"
+    private static let timesKey = "reminderTimes"
+    /// At most 2 reminders a day: 56 one-off reminders + the snooze stay under iOS's 64 pending notifications.
+    private static let daysAfterMute = 28
 
     static func schedule(weekdayTimes: [Date], weekendTimes: [Date]) async {
         let center = UNUserNotificationCenter.current()
         center.removeAllPendingNotificationRequests()
+        UserDefaults.standard.set([weekdayTimes, weekendTimes], forKey: timesKey)   // for skip and resume, which run outside Settings
         guard !weekdayTimes.isEmpty || !weekendTimes.isEmpty else { return }
         guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
 
@@ -18,18 +24,60 @@ enum Reminders {
         content.sound = .default
         content.categoryIdentifier = Snooze.category
 
+        let calendar = Calendar.current
+        func times(_ weekday: Int) -> [Date] { weekendDays.contains(weekday) ? weekendTimes : weekdayTimes }
+        let resume = Date(timeIntervalSinceReferenceDate: UserDefaults.standard.double(forKey: muteKey))
+        if resume > .now {
+            // A repeating trigger can't start later, so the weeks after the mute get one-off reminders; the first return
+            // to the app after `resume` puts the repeating ones back.
+            for day in 0..<daysAfterMute {
+                let date = calendar.date(byAdding: .day, value: day, to: resume)!
+                for (i, time) in times(calendar.component(.weekday, from: date)).enumerated() {
+                    var components = calendar.dateComponents([.year, .month, .day], from: date)
+                    (components.hour, components.minute) = (calendar.component(.hour, from: time), calendar.component(.minute, from: time))
+                    let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+                    try? await center.add(UNNotificationRequest(identifier: "bp-day\(day)-\(i)", content: content, trigger: trigger))
+                }
+            }
+            return
+        }
         for weekday in 1...7 {
-            for (i, time) in (weekendDays.contains(weekday) ? weekendTimes : weekdayTimes).enumerated() {
-                var date = Calendar.current.dateComponents([.hour, .minute], from: time)
+            for (i, time) in times(weekday).enumerated() {
+                var date = calendar.dateComponents([.hour, .minute], from: time)
                 date.weekday = weekday
                 let trigger = UNCalendarNotificationTrigger(dateMatching: date, repeats: true)
                 try? await center.add(UNNotificationRequest(identifier: "bp-\(weekday)-\(i)", content: content, trigger: trigger))
             }
         }
     }
+
+    /// No reminders until the start of `resume`'s day; called from the notification's "Remind tomorrow / next week".
+    static func skip(until resume: Date) async {
+        guard let times = UserDefaults.standard.array(forKey: timesKey) as? [[Date]], times.count == 2 else { return }
+        UserDefaults.standard.set(Calendar.current.startOfDay(for: resume).timeIntervalSinceReferenceDate, forKey: muteKey)
+        await schedule(weekdayTimes: times[0], weekendTimes: times[1])
+    }
+
+    /// Older versions didn't save the times that skip needs; rebuild them from their repeating reminders (Mon = weekday, Sun = weekend).
+    static func saveTimesIfMissing(_ pending: [UNNotificationRequest]) {
+        guard UserDefaults.standard.object(forKey: timesKey) == nil else { return }
+        let triggers = pending.sorted { $0.identifier < $1.identifier }.compactMap { $0.trigger as? UNCalendarNotificationTrigger }
+        func times(_ weekday: Int) -> [Date] { triggers.filter { $0.dateComponents.weekday == weekday }.compactMap { $0.nextTriggerDate() } }
+        UserDefaults.standard.set([times(2), times(1)], forKey: timesKey)
+    }
+
+    /// Call on each return to the app: once the mute has ended, clears it and puts the repeating reminders back.
+    static func resumeIfMuteEnded() async {
+        let resume = UserDefaults.standard.double(forKey: muteKey)
+        guard resume > 0, resume <= Date.now.timeIntervalSinceReferenceDate,
+              let times = UserDefaults.standard.array(forKey: timesKey) as? [[Date]], times.count == 2 else { return }
+        UserDefaults.standard.removeObject(forKey: muteKey)
+        await schedule(weekdayTimes: times[0], weekendTimes: times[1])
+    }
 }
 
 /// "Remind in 30 min / 1 hour" buttons on the reminder; a tap re-sends the same notification after the delay.
+/// "Remind tomorrow / next week" skip all reminders until then.
 /// @MainActor: the async didReceive otherwise finishes on a background thread, and UIKit aborts when the
 /// system's completion handler runs off the main thread.
 @MainActor
@@ -45,10 +93,14 @@ final class Snooze: NSObject, UNUserNotificationCenterDelegate {
         center.setNotificationCategories([UNNotificationCategory(identifier: category, actions: [
             UNNotificationAction(identifier: "snooze-30m", title: String(localized: "Remind in 30 min")),
             UNNotificationAction(identifier: "snooze-1h", title: String(localized: "Remind in 1 hour")),
+            UNNotificationAction(identifier: "skip-day", title: String(localized: "Remind tomorrow")),
+            UNNotificationAction(identifier: "skip-week", title: String(localized: "Remind next week")),
         ], intentIdentifiers: [])])
         // Reminders scheduled by older versions lack the category, so they'd show no buttons until Settings is touched.
         Task {
-            for request in await center.pendingNotificationRequests() where request.content.categoryIdentifier.isEmpty {
+            let pending = await center.pendingNotificationRequests()
+            Reminders.saveTimesIfMissing(pending)
+            for request in pending where request.content.categoryIdentifier.isEmpty {
                 let content = request.content.mutableCopy() as! UNMutableNotificationContent
                 content.categoryIdentifier = category
                 try? await center.add(UNNotificationRequest(identifier: request.identifier, content: content, trigger: request.trigger))
@@ -57,6 +109,12 @@ final class Snooze: NSObject, UNUserNotificationCenterDelegate {
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        let calendar = Calendar.current
+        switch response.actionIdentifier {
+        case "skip-day": return await Reminders.skip(until: calendar.date(byAdding: .day, value: 1, to: .now)!)
+        case "skip-week": return await Reminders.skip(until: calendar.dateInterval(of: .weekOfYear, for: .now)!.end)   // first day of next week in the user's region
+        default: break
+        }
         guard let delay = Self.delays[response.actionIdentifier] else { return }
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
         // One fixed id: snoozing again replaces the pending snooze instead of stacking them.
