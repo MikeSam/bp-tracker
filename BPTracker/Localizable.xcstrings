@@ -442,6 +442,62 @@
         }
       }
     },
+    "Send feedback" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Feedback senden"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enviar comentarios"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отправить отзыв"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发送反馈"
+          }
+        }
+      }
+    },
+    "Some values weren't read. Email this photo to the developer to help the app read your monitor." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einige Werte wurden nicht erkannt. Senden Sie dieses Foto per E-Mail an den Entwickler, damit die App Ihr Messgerät lesen lernt."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Algunos valores no se leyeron. Envía esta foto por correo al desarrollador para que la app aprenda a leer tu tensiómetro."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Некоторые значения не распознаны. Отправьте это фото разработчику по почте, чтобы приложение научилось читать ваш тонометр."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "部分数值未能识别。通过电子邮件将这张照片发送给开发者，帮助应用识别你的血压计。"
+          }
+        }
+      }
+    },
     "bpm" : {
       "localizations" : {
         "ru" : {

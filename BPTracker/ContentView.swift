@@ -1,5 +1,9 @@
 import SwiftUI
 import PhotosUI
+import MessageUI
+
+/// Where "Send feedback" mails photos the reader couldn't read in full.
+let feedbackEmail = "proflink.dev+bptracker@gmail.com"
 
 struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
@@ -15,6 +19,7 @@ struct ContentView: View {
     @State private var demoMode = false   // mock readings: nothing in Health to edit
     @State private var pickedItem: PhotosPickerItem?
     @State private var draft: Reading?
+    @State private var photo: UIImage?   // the scanned photo, for feedback when it isn't read in full
     @State private var status = String(localized: "Photograph the monitor display.")
 
     private var window: Window { range.window(custom: min(customStart, customEnd)...customEnd) }
@@ -96,7 +101,7 @@ struct ContentView: View {
                 .ignoresSafeArea()
         }
         .sheet(item: $draft) { reading in
-            ConfirmView(reading: reading, readOnly: demoMode) { status = $0 }
+            ConfirmView(reading: reading, photo: photo, readOnly: demoMode) { status = $0 }
         }
     }
 
@@ -105,6 +110,7 @@ struct ContentView: View {
         status = String(localized: "Reading the display…")
         var reading = await Task.detached { try? await readDisplay(cg) }.value ?? Reading()   // off the main thread
         reading.date = .now
+        photo = image
         if reading.sys == nil || reading.dia == nil { status = String(localized: "Couldn't read the display — check or type the values.") }
         draft = reading
     }
@@ -133,20 +139,23 @@ struct ConfirmView: View {
     @State private var dia: String
     @State private var pulse: String
     let mode: Mode
+    var photo: UIImage?   // set for a scan: offered as feedback when a value wasn't read
     var readOnly = false   // demo mode: shown for screenshots, never written to Health
     /// Called after the sheet's work is done, with what to tell the user.
     let onDone: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var error: String?
     @State private var saving = false
+    @State private var showMail = false
     @FocusState private var focused: Field?
 
-    init(reading: Reading, mode: Mode = .add, readOnly: Bool = false, onDone: @escaping (String) -> Void) {
+    init(reading: Reading, mode: Mode = .add, photo: UIImage? = nil, readOnly: Bool = false, onDone: @escaping (String) -> Void) {
         _reading = State(initialValue: reading)
         _sys = State(initialValue: reading.sys.map(String.init) ?? "")
         _dia = State(initialValue: reading.dia.map(String.init) ?? "")
         _pulse = State(initialValue: reading.pulse.map(String.init) ?? "")
         self.mode = mode
+        self.photo = photo
         self.readOnly = readOnly
         self.onDone = onDone
     }
@@ -180,7 +189,15 @@ struct ConfirmView: View {
                 DatePicker("Taken", selection: $reading.date, in: ...Date.now)
                 if let error { Text(error).foregroundStyle(.red) }
                 if readOnly { Text("Demo data: changes aren't saved.").foregroundStyle(.secondary) }
+                if photo != nil, reading.sys == nil || reading.dia == nil || reading.pulse == nil, MFMailComposeViewController.canSendMail() {
+                    Section {
+                        Button("Send feedback", systemImage: "envelope") { showMail = true }
+                    } footer: {
+                        Text("Some values weren't read. Email this photo to the developer to help the app read your monitor.")
+                    }
+                }
             }
+            .sheet(isPresented: $showMail) { feedbackMail }
             .navigationTitle(original == nil ? LocalizedStringKey("Add to Health?") : "Edit reading")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -210,6 +227,20 @@ struct ConfirmView: View {
                     .foregroundStyle(issue.isError ? .red : .orange)
             }
         }
+    }
+
+    /// `reading` keeps the values as scanned, not what the user typed since.
+    private var feedbackMail: some View {
+        let scanned = [("SYS", reading.sys), ("DIA", reading.dia), ("PUL", reading.pulse)]
+        func list(_ pairs: [(String, String)]) -> String { pairs.isEmpty ? "none" : pairs.map { "\($0) \($1)" }.joined(separator: ", ") }
+        let body = """
+            Recognized: \(list(scanned.compactMap { k, v in v.map { (k, String($0)) } }))
+            Not recognized: \(scanned.filter { $0.1 == nil }.map(\.0).joined(separator: ", "))
+            Monitor model:\n
+            """
+        return MailView(to: feedbackEmail, subject: "BP Tracker: monitor not recognized", body: body,
+                        attachment: photo?.jpegData(compressionQuality: 0.9).map { ($0, "image/jpeg", "monitor.jpg") })
+            .ignoresSafeArea()
     }
 
     private func save() async {
