@@ -2,7 +2,7 @@
 
 [![BPTracker: snap your monitor, see your trend](docs/screenshots/header.jpg)](https://apps.apple.com/app/id6826781390)
 
-iOS app that logs blood pressure from a photo of a home monitor's display. It saves readings to Apple Health and shows charts, reminders and a PDF report.
+iOS app that logs blood pressure from a home monitor's display: point the camera at it, or choose a photo. It saves readings to Apple Health and shows charts, reminders and a PDF report.
 
 **[Download on the App Store](https://apps.apple.com/app/id6826781390)**
 
@@ -16,7 +16,9 @@ iOS app that logs blood pressure from a photo of a home monitor's display. It sa
 
 ## Reading the display
 
-Vision locates the printed `SYS`, `DIA` and `PUL`/`PULSE` labels. The 7-segment digits beside each label are then decoded segment by segment (`BPTracker/Reader.swift`). The labels can be on either side of the digits. Any monitor with a dark-on-light LCD and those three labels stacked beside the numbers should work. A value that can't be read is left blank, never guessed.
+**Scan monitor** works like a QR scanner: the app reads the camera picture several times a second and shows the values it sees. Once three frames agree on systolic, diastolic and pulse, it closes the camera and opens the form to check and save them. A button ends the scan sooner, with whatever was read so far or with empty fields to type into.
+
+The reader (`BPTracker/Reader.swift`) looks for the shape of the display and nothing else: two right-aligned 7-segment numbers of the same height stacked on each other, with the pulse below them. It doesn't read the printed labels, so the monitor's language and label position don't matter. Digits are decoded segment by segment at a range of sizes, and a number only counts if it is seen more than once and nothing else is read nearly as often in the same place. A value that can't be read is left blank, never guessed. Any monitor with a dark-on-light LCD and the three numbers stacked in the order systolic, diastolic, pulse should work.
 
 ## Supported monitors
 
@@ -25,35 +27,34 @@ These are verified by photos in `Checks/` (run the check below):
 | Monitor | Type | SYS / DIA | Pulse | Photo |
 |---|---|---|---|---|
 | B.Well MED-55 | upper arm | ✅ | ✅ | `med55.png`, `med55-2.png`, `med55-3.jpg` |
-| Omron HEM-7120 (same housing as M2 / 3 Series) | upper arm | ✅ | ✅ 1 of 3 photos | `omron-hem7120*.jpg` |
+| Omron HEM-7120 (same housing as M2 / 3 Series) | upper arm | ✅ | ✅ 2 of 3 photos | `omron-hem7120*.jpg` |
 | Omron M2 Plus | upper arm | ✅ | ✅ | `omron-m2-plus.jpg` |
 | Omron M3 | upper arm | ✅ | ✅ | `omron-m3.jpg` |
 | Omron R6 | wrist | ✅ | ✅ | `omron-r6.jpg` |
 | Sanitas (wrist) | wrist | ✅ | ✅ | `sanitas-wrist.jpg` |
-| Microlife (Gentle+) | upper arm | ✅ | ❌ digit touches the slanted LCD edge | `microlife.jpg` |
+| A&D UA-888 (Russian labels) | upper arm | ✅ | ✅ | `and-ua888.jpg` |
 
-In the Omron HEM-7120 photos where pulse isn't read, the pulse digits are in the shadow at the bottom edge of the LCD.
+In the Omron HEM-7120 photo where pulse isn't read (`omron-hem7120.jpg`), the pulse digits are in the shadow at the bottom edge of the LCD.
 
 ### Tested, not supported yet
 
 | Monitor | Why |
 |---|---|
 | Beurer BM26, Medisana, Omron M3 (glare photo) | Strong glare washes out the segments. A photo taken at an angle to the light reads fine |
-| NAIS wrist monitors | Pulse label is `P/min` |
-| Omron HEM-7000 (Asian market) | Chinese labels |
 | Backlit displays (light digits on dark), LED displays (InBody, Welch Allyn) | Reader expects dark segments on a light LCD |
-| Small or low-resolution photos | Vision can't find the labels |
+| Pictures where the display is small | Digits lower than about 5% of the picture's height aren't looked for |
 
 ### Popular monitors, not tested
 
 These come from the 2026 best-seller and review lists ([AARP](https://www.aarp.org/health/conditions-treatments/best-blood-pressure-monitors/), [Cleveland Heart](https://clevelandheart.com/best-blood-pressure-monitors), [radcity](https://radcity.net/best-home-blood-pressure-monitors-2026/)):
 
 - **Omron 3 / 5 / 7 / 10 Series, Platinum**: same LCD layout as the supported Omrons. Expected to work.
-- **A&D UA-651 / Premium**: SYS/DIA/PUL labelled LCD. Expected to work, but no test photo yet.
-- **Beurer BM57**, **iHealth Track**: labelled LCD. Untested.
-- **Withings BPM Connect / Core**: values on an LED matrix with no labels. Not supported. These sync to Health on their own.
+- **A&D UA-651 / Premium**: same stacked LCD layout as the supported A&D. Expected to work, but no test photo yet.
+- **Beurer BM57**, **iHealth Track**: stacked LCD. Untested.
+- **NAIS wrist monitors**, **Omron HEM-7000** (Asian market): failed with an older reader that needed English labels. Not retested since.
+- **Withings BPM Connect / Core**: values on an LED matrix, light on dark. Not supported. These sync to Health on their own.
 
-Monitor names are used only to describe compatibility. B.Well, Omron, Microlife, Sanitas and the other brands named here are trademarks of their respective owners. This project isn't affiliated with or endorsed by them.
+Monitor names are used only to describe compatibility. B.Well, Omron, Sanitas and the other brands named here are trademarks of their respective owners. This project isn't affiliated with or endorsed by them.
 
 To add a monitor, put a sharp, glare-free photo in `Checks/`, add its expected values to `fixtures` in `Checks/main.swift`, and run the check.
 
@@ -68,13 +69,15 @@ Each reading is saved with an ID in its metadata, on the blood pressure and on t
 ## Checks
 
 ```sh
-swiftc -target arm64-apple-macos15.0 BPTracker/Reader.swift BPTracker/TrendView.swift BPTracker/Health.swift Checks/main.swift -o /tmp/reader_check && /tmp/reader_check   # photos, chart buckets, value checks, pulse links
+swiftc -O -target arm64-apple-macos15.0 BPTracker/Reader.swift BPTracker/TrendView.swift BPTracker/Health.swift Checks/main.swift -o /tmp/reader_check && /tmp/reader_check   # photos, live scan, chart buckets, value checks, pulse links
 /tmp/reader_check photo.jpg   # print what the reader sees in any photo
 ```
 
+Debug builds read a frame about 50 times slower than optimized ones, too slow for the live scan. To try it on a phone, use a Release build; `tools/install-on-phone.sh` installs one.
+
 ## Photo credits
 
-The `med55*` and `omron-m2-plus.jpg` photos are our own. The other photos come from Wikimedia Commons. Some were cropped or scaled down for the checks. Changed versions are shared under the same license as the originals.
+The `med55*` and `omron-m2-plus.jpg` photos are our own. The photos in the table below come from Wikimedia Commons. Some were cropped or scaled down for the checks. Changed versions are shared under the same license as the originals.
 
 | File | Author | License | Source |
 |---|---|---|---|
@@ -84,7 +87,6 @@ The `med55*` and `omron-m2-plus.jpg` photos are our own. The other photos come f
 | `omron-m3.jpg` | Dmitry G | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) | [Display of Omron M3 20151122.jpg](https://commons.wikimedia.org/wiki/File:Display_of_Omron_M3_20151122.jpg) |
 | `omron-r6.jpg` | Amirhossein Ashrafzadeh | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Blood Pressure & Heart Rate on Omron R6 20150222.jpg](https://commons.wikimedia.org/wiki/File:Blood_Pressure_%26_Heart_Rate_on_Omron_R6_20150222.jpg) |
 | `sanitas-wrist.jpg` | Jacek Halicki | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [2017 Sfigmomanometr elektroniczny.jpg](https://commons.wikimedia.org/wiki/File:2017_Sfigmomanometr_elektroniczny.jpg) |
-| `microlife.jpg` | Jacek Halicki | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [2020 Sfigmomanometr elektroniczny.jpg](https://commons.wikimedia.org/wiki/File:2020_Sfigmomanometr_elektroniczny.jpg) |
 
 ## License and disclaimer
 

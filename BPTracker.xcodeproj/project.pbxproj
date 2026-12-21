@@ -183,7 +183,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "BP Tracker";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
-				INFOPLIST_KEY_NSCameraUsageDescription = "Photograph the blood pressure monitor display to read the numbers.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Read the numbers on the blood pressure monitor display.";
 				INFOPLIST_KEY_NSHealthShareUsageDescription = "Show your recent blood pressure readings and trend on the main screen.";
 				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "Save blood pressure and pulse readings to Health.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -194,7 +194,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.4;
+				MARKETING_VERSION = 1.5;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				TARGETED_DEVICE_FAMILY = 1;
@@ -211,7 +211,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "BP Tracker";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
-				INFOPLIST_KEY_NSCameraUsageDescription = "Photograph the blood pressure monitor display to read the numbers.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Read the numbers on the blood pressure monitor display.";
 				INFOPLIST_KEY_NSHealthShareUsageDescription = "Show your recent blood pressure readings and trend on the main screen.";
 				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "Save blood pressure and pulse readings to Health.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -222,7 +222,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.4;
+				MARKETING_VERSION = 1.5;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				TARGETED_DEVICE_FAMILY = 1;

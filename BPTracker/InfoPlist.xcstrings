@@ -34,25 +34,25 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Сфотографируйте экран тонометра, чтобы распознать значения."
+            "value" : "Распознавать значения на экране тонометра."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Fotografía la pantalla del tensiómetro para leer los valores."
+            "value" : "Lee los valores de la pantalla del tensiómetro."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Fotografiere das Display des Messgeräts, um die Werte zu lesen."
+            "value" : "Liest die Werte vom Display des Messgeräts ab."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "拍摄血压计屏幕以读取数值。"
+            "value" : "读取血压计屏幕上的数值。"
           }
         }
       }

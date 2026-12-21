@@ -19,8 +19,9 @@ struct ContentView: View {
     @State private var demoMode = false   // mock readings: nothing in Health to edit
     @State private var pickedItem: PhotosPickerItem?
     @State private var draft: Reading?
+    @State private var scanned: Reading?   // from the live scan, shown as `draft` once the camera has closed
     @State private var photo: UIImage?   // the scanned photo, for feedback when it isn't read in full
-    @State private var status = String(localized: "Photograph the monitor display.")
+    @State private var status = String(localized: "Point the camera at the monitor display.")
 
     private var window: Window { range.window(custom: min(customStart, customEnd)...customEnd) }
 
@@ -96,9 +97,11 @@ struct ContentView: View {
                 pickedItem = nil
             }
         }
-        .fullScreenCover(isPresented: $showCamera) {
-            CameraPicker { image in Task { await read(image) } }
-                .ignoresSafeArea()
+        .fullScreenCover(isPresented: $showCamera, onDismiss: {
+            if let scanned { confirm(scanned) }
+            scanned = nil
+        }) {
+            ScannerView { photo = $0; scanned = $1 }
         }
         .sheet(item: $draft) { reading in
             ConfirmView(reading: reading, photo: photo, readOnly: demoMode) { status = $0 }
@@ -108,15 +111,21 @@ struct ContentView: View {
     private func read(_ image: UIImage) async {
         guard let cg = image.uprightCGImage else { return }
         status = String(localized: "Reading the display…")
-        var reading = await Task.detached { try? await readDisplay(cg) }.value ?? Reading()   // off the main thread
-        reading.date = .now
+        let reading = await Task.detached { readDisplay(cg) }.value   // off the main thread
         photo = image
+        confirm(reading)
+    }
+
+    private func confirm(_ reading: Reading) {
+        var reading = reading
+        reading.date = .now
         if reading.sys == nil || reading.dia == nil { status = String(localized: "Couldn't read the display — check or type the values.") }
         draft = reading
     }
 
     #if DEBUG
-    /// Screenshot mode: mock readings instead of Health, then `-demo 1Y`, `report`, `reminders`, `history` or a photo path.
+    /// Screenshot mode: mock readings instead of Health, then `-demo 1Y`, `report`, `reminders`, `history`,
+    /// `scan` (with `-demoFrame` and the path of a 4:5 picture for the viewfinder) or a photo path.
     private func demo(_ arg: String) async {
         readings = .mock
         loaded = true
@@ -125,6 +134,7 @@ struct ContentView: View {
         else if arg == "history" { range = .week; showHistory = true }
         else if arg == "report" { report = Report(readings: window.filter(readings), window: window) }
         else if arg == "reminders" { showSettings = true }
+        else if arg == "scan" { showCamera = true }
         else if let image = UIImage(contentsOfFile: arg) { await read(image) }
     }
     #endif

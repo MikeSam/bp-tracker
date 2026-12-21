@@ -1,6 +1,5 @@
 import Foundation
 import CoreGraphics
-import Vision
 
 struct Reading: Identifiable {
     let id = UUID()
@@ -88,117 +87,120 @@ func validate(sys sysText: String, dia diaText: String, pulse pulseText: String)
     return result
 }
 
-/// Reads SYS / DIA / PUL from a photo of a home blood pressure monitor's LCD.
-/// Vision's text recognizer can't read the 7-segment digits, so it is only used to locate the
-/// printed SYS / DIA / PUL(SE) labels; the digits beside each label are decoded by sampling their segments.
-func readDisplay(_ image: CGImage) async throws -> Reading {
-    var labels = try await findLabels(in: image)
-    if labels["DIA"] == nil, let s = labels["SYS"], let p = labels["PUL"] {    // Vision sometimes misses one: DIA sits halfway
-        labels["DIA"] = s.offsetBy(dx: 0, dy: (p.midY - s.midY) / 2)
+/// Reads SYS / DIA / pulse from a photo of a home blood pressure monitor's LCD.
+/// Nothing printed on the monitor is read, so its language and labels don't matter: the display is recognised by its shape,
+/// two right-aligned 7-segment numbers of one height stacked on each other, with the pulse below them.
+func readDisplay(_ image: CGImage) -> Reading {
+    // The size of the display in the photo is unknown, so look for digits at a range of sizes. A real number is found
+    // at several of them, with and without the LCD frame stripped; count how often each was seen.
+    let sizes = Array(sequence(first: 0.07 * CGFloat(image.height), next: { $0 * 1.12 }).prefix { $0 < 0.4 * CGFloat(image.height) })
+    var found = [[Number]](repeating: [], count: 2 * sizes.count)
+    found.withUnsafeMutableBufferPointer { out in   // on all cores: a live scan needs several reads a second
+        DispatchQueue.concurrentPerform(iterations: out.count) { i in
+            out[i] = numbers(in: image, pitch: sizes[i / 2], stripFrame: i % 2 == 1)
+        }
     }
-    guard let sys = labels["SYS"], let dia = labels["DIA"], dia.midY > sys.midY else { return Reading() }
-    let rows = [("SYS", sys), ("DIA", dia), ("PUL", labels["PUL"])].compactMap { k, r in r.map { (k, $0) } }
-    let pitch = dia.midY - sys.midY            // row spacing: every other size on the display scales with it
-    let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-    let top = sys.midY - 1.1 * pitch, bottom = rows.last!.1.midY + 1.1 * pitch
+    var seen: [Number] = []
+    for n in found.joined() {
+        if let i = seen.firstIndex(where: { $0.value == n.value && $0.sameSpot(as: n) }) { seen[i].votes += 1 } else { seen.append(n) }
+    }
+    /// Never guess: a number only counts if it was seen more than once (misreads rarely repeat) and no other possible
+    /// value was read even half as often in the same place.
+    func undisputed(_ n: Number, _ possible: ClosedRange<Int>) -> Bool {
+        n.votes > 1 && !seen.contains { $0.value != n.value && possible.contains($0.value) && $0.sameSpot(as: n) && 2 * $0.votes >= n.votes }
+    }
+    let sysRange = 60...260, diaRange = 30...160, pulseRange = 30...200
 
-    // Digits sit left of the labels on B.Well, Microlife, Sanitas and right of them on Omron: read both sides, keep the plausible one.
-    func read(leftOfLabels: Bool, stripFrame: Bool) -> Reading {
-        let edge = leftOfLabels ? rows.map(\.1.maxX).max()! : rows.map(\.1.minX).min()!   // labels are staggered; each row is trimmed to its own below
-        let width = 3.2 * pitch
-        let roi = CGRect(x: leftOfLabels ? edge - width : edge, y: top, width: width, height: bottom - top).intersection(bounds)
-        guard !roi.isEmpty else { return Reading() }
-        // The threshold window also sets how far the dark LCD bezel bleeds inward; wider welds tall digits to it (Omron M2 Plus).
-        let bitmap = Bitmap(image, roi: roi, scale: min(3, 150 / pitch), window: Int(0.25 * pitch), maxDigit: Int(1.3 * pitch), stripFrame: stripFrame, erasing: rows.map(\.1))   // ~150 px per row: enough detail, JPEG speckle averaged away
-        let s = bitmap.scale, rx = max(1, Int(0.01 * pitch * s)), ry = Int(0.035 * pitch * s)   // vertical: joins a digit's segments, not neighbours
-        // Rows of digits nearly touch on some displays, so each row is read on its own band of the crop: cut between
-        // neighbouring rows, and above the first / below the last (date, captions), at the emptiest scanline nearest
-        // the midpoint of the labels / the label. Ink is summed over a few scanlines, so a cut can't land in the
-        // hairline gap splitting a 7 or an 11 in half.
-        let ys = rows.map { ($0.1.midY - roi.minY) * s }, unit = pitch * s
-        let k = Int(0.04 * unit), raw = (0..<bitmap.height).map(bitmap.dark(row:))
-        let ink = raw.indices.map { raw[max(0, $0 - k)...min(raw.count - 1, $0 + k)].reduce(0, +) }
-        func cut(_ range: ClosedRange<CGFloat>, near y: CGFloat) -> Int {
-            let lo = max(0, Int(range.lowerBound)), hi = min(ink.count - 1, Int(range.upperBound))
-            return lo < hi ? (lo...hi).min { (ink[$0], abs(CGFloat($0) - y)) < (ink[$1], abs(CGFloat($1) - y)) }! : lo
+    var best: (sys: Number, dia: Number)?
+    for s in seen where sysRange.contains(s.value) {
+        for d in seen where diaRange.contains(d.value) && d.value < s.value && d.isBelow(s) && abs(d.box.height - s.box.height) < 0.2 * s.box.height {
+            if best.map({ s.votes + d.votes > $0.sys.votes + $0.dia.votes }) ?? true { best = (s, d) }
         }
-        var cuts = [cut(ys[0] - 1.1 * unit ... ys[0] - 0.35 * unit, near: ys[0])]
-        for (a, b) in zip(ys, ys.dropFirst()) { cuts.append(max(cuts.last!, cut((a + b) / 2 - 0.3 * (b - a) ... (a + b) / 2 + 0.3 * (b - a), near: (a + b) / 2))) }
-        cuts.append(cut(ys.last! + 0.2 * unit ... ys.last! + 1.1 * unit, near: ys.last!) + 1)
-        var values: [String: Int] = [:], heights: [String: CGFloat] = [:]
-        for (i, (key, label)) in rows.enumerated() where cuts[i] < cuts[i + 1] {
-            // Trim to this row's own label, so the frame beside it is cut and erased.
-            let x = Int(((leftOfLabels ? label.minX : label.maxX) - roi.minX) * s)
-            let band = bitmap.band(cuts[i]..<cuts[i + 1], leftOfLabels ? 0..<max(1, x) : min(x, bitmap.width - 1)..<bitmap.width)
-            let blobs = band.blobs(dilatedBy: rx, ry).filter { $0.height > 0.3 * pitch * s && $0.width > 0.11 * pitch * s && $0.width < 1.1 * $0.height }
-            // Every value has at least two digits of one height; a lone taller blob is an icon.
-            let paired = blobs.filter { b in blobs.contains { $0 != b && abs($0.height - b.height) < 0.15 * b.height } }
-            guard let tallest = paired.map(\.height).max() else { continue }
-            let row = blobs.filter { $0.height > 0.7 * tallest && $0.height < 1.15 * tallest }.sorted { leftOfLabels ? $0.maxX > $1.maxX : $0.minX < $1.minX }
-            // The number is the run of digits nearest the label; a wide gap ends it (icons, bar graphs beyond).
-            // A 1 sits at the right of its digit cell, so measure gaps between whole cells.
-            let cell = max(row.map(\.width).max() ?? 0, 0.5 * tallest)
-            var run = Array(row.prefix(1))
-            // Digit cells don't overlap: a blob less than a cell past the last digit is something else (a bar graph segment).
-            for b in row.dropFirst() {
-                let step = leftOfLabels ? run.last!.maxX - b.maxX : b.maxX - run.last!.maxX
-                if step > 0.8 * cell && step - cell < 0.5 * tallest { run.append(b) }
-            }
-            let digits = run.sorted { $0.minX < $1.minX }.map { band.digit(in: $0.insetBy(dx: CGFloat(rx), dy: CGFloat(ry))) }
-            guard (1...3).contains(digits.count), digits.allSatisfy({ $0 != nil }), let n = Int(digits.map { String($0!) }.joined()) else { continue }
-            values[key] = n; heights[key] = tallest
-        }
-        // SYS and DIA are printed the same size; a mismatch means one row is fragments of digits (half of each, split by a frame cut).
-        if let hs = heights["SYS"], let hd = heights["DIA"], abs(hs - hd) > 0.2 * max(hs, hd) { return Reading() }
-        return Reading(sys: values["SYS"], dia: values["DIA"], pulse: values["PUL"])
     }
-    func plausible(_ r: Reading) -> Int {
-        guard let s = r.sys, let d = r.dia, (60...260).contains(s), (30...160).contains(d), s > d else { return 0 }
-        return (r.pulse.map { (30...200).contains($0) } ?? false) ? 2 : 1
-    }
-    // Digits touching the LCD frame get erased with it unless the frame is stripped first, but stripping leaves
-    // frame corners that can pass for digits elsewhere: try both, keep the first most plausible reading.
-    let readings = [(true, false), (false, false), (true, true), (false, true)].lazy.map { read(leftOfLabels: $0, stripFrame: $1) }
-    var best = Reading()
-    for r in readings where plausible(r) > plausible(best) { best = r; if plausible(r) == 2 { break } }
-    return best
+    guard let (sys, dia) = best, undisputed(sys, sysRange), undisputed(dia, diaRange) else { return Reading() }
+    let pulse = seen.filter { pulseRange.contains($0.value) && $0.isBelow(dia) && $0.box.height > 0.4 * dia.box.height && $0.box.height < 1.15 * dia.box.height }
+        .max { $0.votes < $1.votes }
+    return Reading(sys: sys.value, dia: dia.value, pulse: pulse.flatMap { undisputed($0, pulseRange) ? $0.value : nil })
 }
 
-/// Label boxes in pixel coordinates, top-left origin.
-private func findLabels(in image: CGImage) async throws -> [String: CGRect] {
-    var request = RecognizeTextRequest()
-    request.recognitionLevel = .accurate
-    request.usesLanguageCorrection = false
-    let w = CGFloat(image.width), h = CGFloat(image.height)
-    var found: [String: CGRect] = [:]
-    for observation in try await request.perform(on: image) {
-        guard let candidate = observation.topCandidates(1).first else { continue }
-        for key in ["SYS", "DIA", "PUL"] where found[key] == nil {
-            // Box just the label: Vision often merges it with neighbours ("SYS —", "PULSE/min").
-            guard let range = candidate.string.range(of: key, options: .caseInsensitive),
-                  let b = candidate.boundingBox(for: range)?.boundingBox.cgRect else { continue }
-            found[key] = CGRect(x: b.minX * w, y: (1 - b.maxY) * h, width: b.width * w, height: b.height * h)
+/// Adds up the readings of successive video frames.
+struct LiveScan {
+    /// What to show: the latest values read. A frame that couldn't be read doesn't clear them.
+    private(set) var reading = Reading()
+    private var agreeing = 0
+
+    /// True once three frames agreed on all three values. Without a pulse it never ends by itself: the next frame may have it.
+    mutating func add(_ r: Reading) -> Bool {
+        guard r.sys != nil, r.dia != nil else { return false }
+        let samePressure = r.sys == reading.sys && r.dia == reading.dia
+        if samePressure && r.pulse == nil { return false }   // keep a pulse an earlier frame had
+        agreeing = samePressure && r.pulse == reading.pulse ? agreeing + 1 : 1
+        reading = r
+        return r.pulse != nil && agreeing == 3
+    }
+}
+
+/// A 7-segment number found in the photo; `box` is in image pixels.
+private struct Number {
+    let value: Int, box: CGRect
+    var votes = 1
+
+    func sameSpot(as o: Number) -> Bool { abs(box.maxX - o.box.maxX) < 0.3 * box.height && abs(box.midY - o.box.midY) < 0.3 * box.height }
+
+    /// The next row of the same display: right-aligned with `o`, directly under it.
+    func isBelow(_ o: Number) -> Bool {
+        abs(box.maxX - o.box.maxX) < 0.3 * o.box.height && (0.6...1.6).contains((box.midY - o.box.midY) / o.box.height)
+    }
+}
+
+/// Every 2–3 digit 7-segment number in the photo, for display rows about `pitch` pixels apart: every other size scales with it.
+private func numbers(in image: CGImage, pitch: CGFloat, stripFrame: Bool) -> [Number] {
+    // The threshold window also sets how far the dark LCD bezel bleeds inward; wider welds tall digits to it (Omron M2 Plus).
+    let bitmap = Bitmap(image, scale: min(3, 110 / pitch), window: Int(0.25 * pitch), maxDigit: Int(1.3 * pitch), stripFrame: stripFrame)
+    let s = bitmap.scale, unit = pitch * s, rx = max(1, Int(0.01 * unit)), ry = max(1, Int(0.035 * unit))   // vertical: joins a digit's segments, not neighbours
+    let ink = bitmap.blobs(dilatedBy: rx, ry)
+    let blobs = ink
+        .filter { $0.height > 0.4 * unit && $0.height < 1.1 * unit && $0.width > 0.11 * unit && $0.width < 1.1 * $0.height }
+        .sorted { $0.maxX > $1.maxX }
+    var found: [Number] = []
+    for (i, last) in blobs.enumerated() {
+        // Walk left from the last digit. A 1 sits at the right of its cell, so right edges are evenly spaced;
+        // it has no top or bottom segment, so it is shorter than its neighbours.
+        var run = [last]
+        let h = last.height
+        for b in blobs[(i + 1)...] where run.count < 3 && abs(b.height - h) < 0.22 * h && abs(b.midY - run.last!.midY) < 0.12 * h {
+            let step = run.last!.maxX - b.maxX
+            if step > 0.35 * h && step < 0.95 * h { run.append(b) }
         }
+        // Ink where the next digit would be, but not shaped like one: a broken digit. Without it 190 would read as 90.
+        let end = run.last!
+        if run.count < 3, ink.contains(where: { b in
+            b.height > 0.35 * h && b.minY < end.maxY && b.maxY > end.minY && (0.35 * h...0.95 * h).contains(end.maxX - b.maxX)
+        }) { continue }
+        let digits = run.reversed().compactMap { bitmap.digit(in: $0.insetBy(dx: CGFloat(rx), dy: CGFloat(ry))) }
+        guard run.count > 1, digits.count == run.count else { continue }
+        let box = run.reduce(last) { $0.union($1) }
+        found.append(Number(value: digits.reduce(0) { $0 * 10 + $1 }, box: box.applying(CGAffineTransform(scaleX: 1 / s, y: 1 / s))))
     }
     return found
 }
 
-/// Thresholded crop of the image: 1 = dark (lit segment), 0 = background.
-/// The threshold is local (mean of a `window`-sized neighbourhood) so a crop spanning plastic, LCD and glare still separates segments.
+/// Thresholded image: 1 = dark (lit segment), 0 = background.
+/// The threshold is local (mean of a `window`-sized neighbourhood) so a photo spanning plastic, LCD and glare still separates segments.
 private struct Bitmap {
-    private(set) var width: Int, height: Int
+    let width: Int, height: Int
     let scale: CGFloat
     private let maxDigit: Int
     private(set) var bits: [UInt8]
 
-    init(_ image: CGImage, roi: CGRect, scale s: CGFloat, window: Int, maxDigit: Int, stripFrame: Bool, erasing: [CGRect]) {
-        let w = Int(roi.width * s), h = Int(roi.height * s)
+    init(_ image: CGImage, scale s: CGFloat, window: Int, maxDigit: Int, stripFrame: Bool) {
+        let w = Int(CGFloat(image.width) * s), h = Int(CGFloat(image.height) * s)
         var gray = [UInt8](repeating: 0, count: w * h)
         gray.withUnsafeMutableBytes { buf in
             let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
                                 space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
             ctx.interpolationQuality = .high
-            ctx.draw(image.cropping(to: roi)!, in: CGRect(x: 0, y: 0, width: w, height: h))
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         }
         scale = s; width = w; height = h; self.maxDigit = Int(CGFloat(maxDigit) * s)
         let r = max(2, Int(CGFloat(window) * s))
@@ -216,11 +218,6 @@ private struct Bitmap {
         }
         if stripFrame { eraseLongRuns(self.maxDigit) }
         clearNonDigits()
-        for r in erasing {   // the labels: a glyph stacked on "/min" can pass for a 1
-            let box = r.offsetBy(dx: -roi.minX, dy: -roi.minY).applying(CGAffineTransform(scaleX: s, y: s)).intersection(CGRect(x: 0, y: 0, width: w, height: h))
-            guard !box.isNull, !box.isEmpty else { continue }
-            for y in Int(box.minY)..<Int(box.maxY) { for x in Int(box.minX)..<Int(box.maxX) { bits[y * w + x] = 0 } }
-        }
     }
 
     /// The LCD frame and shadow edges are straight runs longer than any digit; digits often touch them,
@@ -244,18 +241,7 @@ private struct Bitmap {
         for (i, e) in mask.dilated(halo, halo).bits.enumerated() where e == 1 { bits[i] = 0 }
     }
 
-    /// The sub-rectangle `ys` × `xs` alone, with whatever the cut sliced through erased.
-    func band(_ ys: Range<Int>, _ xs: Range<Int>) -> Bitmap {
-        var b = self
-        b.height = ys.count; b.width = xs.count
-        b.bits = ys.flatMap { y in bits[y * width + xs.lowerBound ..< y * width + xs.upperBound] }
-        b.clearNonDigits()
-        return b
-    }
-
-    func dark(row y: Int) -> Int { bits[y * width ..< (y + 1) * width].reduce(0) { $0 + Int($1) } }
-
-    /// Anything cut off by the crop boundary (a neighbouring digit row, a label) or bigger than a digit (the LCD frame,
+    /// Anything cut off by the photo's edge or bigger than a digit (the LCD frame,
     /// a shadow) is not a digit: erase it before dilation so it can't weld onto the digits.
     private mutating func clearNonDigits() {
         var seen = [Bool](repeating: false, count: bits.count), component: [Int] = []

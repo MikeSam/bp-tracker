@@ -1,32 +1,32 @@
-// Run: swiftc -target arm64-apple-macos15.0 BPTracker/Reader.swift BPTracker/TrendView.swift BPTracker/Health.swift Checks/main.swift -o /tmp/reader_check && /tmp/reader_check [photo.png ...]
+// Run: swiftc -O -target arm64-apple-macos15.0 BPTracker/Reader.swift BPTracker/TrendView.swift BPTracker/Health.swift Checks/main.swift -o /tmp/reader_check && /tmp/reader_check [photo.png ...]
 import Foundation
 import ImageIO
 import SwiftUI
 setvbuf(stdout, nil, _IONBF, 0)
 
-// pulse nil: the photo's pulse isn't read yet (digits in shadow / welded to the LCD edge); it must never be read wrong.
+// pulse nil: the photo's pulse isn't read yet (digits in shadow); it must never be read wrong.
 let fixtures: [(path: String, sys: Int, dia: Int, pulse: Int?)] = [
     ("Checks/med55.png", 117, 77, 56),
     ("Checks/med55-2.png", 115, 74, 72),
     ("Checks/med55-3.jpg", 122, 76, 66),
     ("Checks/omron-hem7120.jpg", 119, 68, nil),
     ("Checks/omron-hem7120-2.jpg", 161, 89, 64),
-    ("Checks/omron-hem7120-3.jpg", 109, 82, nil),
+    ("Checks/omron-hem7120-3.jpg", 109, 82, 71),
     ("Checks/omron-m3.jpg", 131, 78, 67),
     ("Checks/omron-m2-plus.jpg", 104, 70, 74),
     ("Checks/omron-r6.jpg", 114, 75, 72),
     ("Checks/sanitas-wrist.jpg", 120, 74, 80),
-    ("Checks/microlife.jpg", 138, 73, nil),
+    ("Checks/and-ua888.jpg", 130, 76, 70),
 ]
 
-func read(_ path: String) async throws -> Reading {
+func read(_ path: String) async -> Reading {   // async keeps the top level on the main actor, which Health needs
     let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil)!
-    return try await readDisplay(CGImageSourceCreateImageAtIndex(source, 0, nil)!)
+    return readDisplay(CGImageSourceCreateImageAtIndex(source, 0, nil)!)
 }
 
 if CommandLine.arguments.count > 1 {           // ad-hoc: print readings for the given photos
     for path in CommandLine.arguments.dropFirst() {
-        let r = try await read(path)
+        let r = await read(path)
         print("\(path): sys=\(r.sys.map(String.init) ?? "nil") dia=\(r.dia.map(String.init) ?? "nil") pulse=\(r.pulse.map(String.init) ?? "nil")")
     }
 } else {
@@ -120,9 +120,21 @@ if CommandLine.arguments.count > 1 {           // ad-hoc: print readings for the
     let window = Health.timeWindow(around: t)   // the fresh lookup's query window must strictly contain the reading's time
     precondition(window.lowerBound < t && t < window.upperBound)
 
+    // Live scan: ends on the third frame that agrees on all three values; unread frames neither count nor clear.
+    func scan(_ frames: [(Int?, Int?, Int?)]) -> (ended: [Int], shown: Reading) {
+        var live = LiveScan()
+        let ended = frames.indices.filter { live.add(Reading(sys: frames[$0].0, dia: frames[$0].1, pulse: frames[$0].2)) }
+        return (ended, live.reading)
+    }
+    let a = (120, 80, 65) as (Int?, Int?, Int?), noPulse = (120, 80, nil) as (Int?, Int?, Int?), unread = (nil, nil, nil) as (Int?, Int?, Int?)
+    precondition(scan([a, a]).ended == [] && scan([a, a, a]).ended == [2] && scan([a, unread, a, noPulse, a]).ended == [4])
+    precondition(scan([a, a, (126, 80, 65), a, a]).ended == [] && scan([a, a, (120, 80, 66), a, a, a]).ended == [5])   // a different value starts over
+    precondition(scan([noPulse, noPulse, noPulse, noPulse]).ended == [] && scan([noPulse, noPulse]).shown.sys == 120)
+    precondition(scan([a, noPulse, unread]).shown.pulse == 65 && scan([a, (118, 80, nil)]).shown.pulse == nil)   // a new pressure never keeps the old pulse
+
     for f in fixtures {
-        let r = try await read(f.path)
+        let r = await read(f.path)
         precondition(r.sys == f.sys && r.dia == f.dia && r.pulse == f.pulse, "\(f.path): got \(r.sys ?? 0)/\(r.dia ?? 0)/\(r.pulse ?? 0)")
     }
-    print("reader_check OK (\(fixtures.count) photos, chart buckets)")
+    print("reader_check OK (\(fixtures.count) photos, live scan, chart buckets)")
 }
