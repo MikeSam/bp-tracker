@@ -1,10 +1,13 @@
+## 1.6 (2026-12-23)
+
+- The **Send feedback** email now includes the app version and whether the photo came from the live scan or was chosen.
+
 ## 1.5 (2026-12-21)
 
 - **Live scan.** Point the camera at the monitor and the values appear as they're recognized. When they hold steady, the form opens already filled in. There's no photo to take.
 - If the pulse can't be read, use the values you have, or enter everything by hand.
 - Monitors with labels in any language can be read. The app now recognizes the display by its shape, not by the words SYS, DIA and PUL.
 - Added support for the A&D UA-888.
-- The **Send feedback** email now includes the app version and whether the photo came from the live scan or was chosen.
 
 ## 1.4 (2026-12-12)
 
