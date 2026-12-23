@@ -21,6 +21,7 @@ struct ContentView: View {
     @State private var draft: Reading?
     @State private var scanned: Reading?   // from the live scan, shown as `draft` once the camera has closed
     @State private var photo: UIImage?   // the scanned photo, for feedback when it isn't read in full
+    @State private var liveScan = false   // whether `photo` came from the live scan or was chosen
     @State private var status = String(localized: "Point the camera at the monitor display.")
 
     private var window: Window { range.window(custom: min(customStart, customEnd)...customEnd) }
@@ -101,10 +102,10 @@ struct ContentView: View {
             if let scanned { confirm(scanned) }
             scanned = nil
         }) {
-            ScannerView { photo = $0; scanned = $1 }
+            ScannerView { photo = $0; scanned = $1; liveScan = true }
         }
         .sheet(item: $draft) { reading in
-            ConfirmView(reading: reading, photo: photo, readOnly: demoMode) { status = $0 }
+            ConfirmView(reading: reading, photo: photo, liveScan: liveScan, readOnly: demoMode) { status = $0 }
         }
     }
 
@@ -113,6 +114,7 @@ struct ContentView: View {
         status = String(localized: "Reading the display…")
         let reading = await Task.detached { readDisplay(cg) }.value   // off the main thread
         photo = image
+        liveScan = false
         confirm(reading)
     }
 
@@ -150,6 +152,7 @@ struct ConfirmView: View {
     @State private var pulse: String
     let mode: Mode
     var photo: UIImage?   // set for a scan: offered as feedback when a value wasn't read
+    var liveScan = false   // where `photo` came from, for the feedback
     var readOnly = false   // demo mode: shown for screenshots, never written to Health
     /// Called after the sheet's work is done, with what to tell the user.
     let onDone: (String) -> Void
@@ -159,13 +162,14 @@ struct ConfirmView: View {
     @State private var showMail = false
     @FocusState private var focused: Field?
 
-    init(reading: Reading, mode: Mode = .add, photo: UIImage? = nil, readOnly: Bool = false, onDone: @escaping (String) -> Void) {
+    init(reading: Reading, mode: Mode = .add, photo: UIImage? = nil, liveScan: Bool = false, readOnly: Bool = false, onDone: @escaping (String) -> Void) {
         _reading = State(initialValue: reading)
         _sys = State(initialValue: reading.sys.map(String.init) ?? "")
         _dia = State(initialValue: reading.dia.map(String.init) ?? "")
         _pulse = State(initialValue: reading.pulse.map(String.init) ?? "")
         self.mode = mode
         self.photo = photo
+        self.liveScan = liveScan
         self.readOnly = readOnly
         self.onDone = onDone
     }
@@ -246,7 +250,10 @@ struct ConfirmView: View {
         let body = """
             Recognized: \(list(scanned.compactMap { k, v in v.map { (k, String($0)) } }))
             Not recognized: \(scanned.filter { $0.1 == nil }.map(\.0).joined(separator: ", "))
-            Monitor model:\n
+            Monitor model:
+
+            App: \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown")
+            Source: \(liveScan ? "live scan" : "chosen photo")
             """
         return MailView(to: feedbackEmail, subject: "BP Tracker: monitor not recognized", body: body,
                         attachment: photo?.jpegData(compressionQuality: 0.9).map { ($0, "image/jpeg", "monitor.jpg") })
